@@ -132,8 +132,8 @@ pub mod vlc {
     #[derive(Copy, Clone)]
     pub(super) enum Entry<E: CodebookEntry> {
         /// A jump entry indicates to the decoder that the next codebook entry should be looked-up
-        /// at the offset specified by the provided index plus the next set of codeword bits.
-        Jump { index: E::IndexType },
+        /// at the offset specified by the index plus the next `width` bits.
+        Jump { index: E::IndexType, width: u8 },
         /// A value entry indicates to the decoder that a codeword with the provided length in bits
         /// has been decoded, and it yielded the provided value.
         Value { value: E::ValueType, code_len: core::num::NonZero<u8> },
@@ -141,15 +141,15 @@ pub mod vlc {
 
     impl<E: CodebookEntry> Default for Entry<E> {
         fn default() -> Self {
-            Self::Jump { index: Default::default() }
+            Self::Jump { index: Default::default(), width: 0 }
         }
     }
 
     impl<E: CodebookEntry> Entry<E> {
         /// Try to create a new jump entry. Returns `None` if the index is out-of-bounds for the
         /// index type of the entry.
-        pub fn new_jump(index: u32) -> Option<Self> {
-            index.try_into().ok().map(|index| Self::Jump { index })
+        pub fn new_jump(index: u32, width: u8) -> Option<Self> {
+            index.try_into().ok().map(|index| Self::Jump { index, width })
         }
 
         /// Create a new value entry.
@@ -245,7 +245,8 @@ pub mod vlc {
             blocks: &[CodebookBlock<E>],
         ) -> io::Result<Vec<Entry<E>>> {
             // The codebook table.
-            let mut table = Vec::new();
+            let entries = blocks.iter().map(|block| 1usize << block.width).sum();
+            let mut table = Vec::with_capacity(entries);
 
             let mut queue = VecDeque::new();
 
@@ -286,7 +287,7 @@ pub mod vlc {
 
                     // Try to create the jump entry. Return an error if the upper-bound of the
                     // jump's index type is exceeded.
-                    let jump_entry = match Entry::<E>::new_jump(table_end) {
+                    let jump_entry = match Entry::<E>::new_jump(table_end, child_block_width) {
                         Some(e) => e,
                         _ => return codebook_error("core (io): codebook overflow"),
                     };
@@ -457,13 +458,21 @@ pub mod vlc {
                 }
             }
 
+            // A leaf block only needs enough bits for its longest remaining suffix.
+            // Keep internal widths unchanged so jumps retain their original prefixes.
+            for block in &mut blocks {
+                if block.nodes.is_empty() {
+                    block.width = block.values.iter().map(|v| v.width).max().unwrap_or(block.width);
+                }
+            }
+
             // Generate the codebook lookup table.
             let table = CodebookBuilder::generate_lut(self.bit_order, &blocks)?;
 
             Ok(Codebook {
                 table,
                 max_code_len: u32::from(max_code_len),
-                bits_per_block: u32::from(self.bits_per_block),
+                bits_per_block: u32::from(self.bits_per_block.min(max_code_len)),
             })
         }
     }
@@ -796,16 +805,16 @@ pub trait ReadBitsLtr: private::FetchBitsLtr {
 
         let mut bits = self.get_bits();
 
-        let bits_per_block = codebook.bits_per_block;
-        let bit_shift = u64::BITS - bits_per_block;
+        let mut bits_per_block = codebook.bits_per_block;
 
         let mut base = 0;
 
         loop {
-            match codebook.table[base + (bits >> bit_shift) as usize] {
-                vlc::Entry::Jump { index } => {
+            match codebook.table[base + (bits >> (u64::BITS - bits_per_block)) as usize] {
+                vlc::Entry::Jump { index, width } => {
                     bits <<= bits_per_block;
                     base = index.into() as usize;
+                    bits_per_block = u32::from(width);
                 }
                 vlc::Entry::Value { value, code_len } => {
                     let code_len = u32::from(code_len.get());
@@ -1249,16 +1258,16 @@ pub trait ReadBitsRtl: private::FetchBitsRtl {
 
         let mut bits = self.get_bits();
 
-        let bits_per_block = codebook.bits_per_block;
-        let bit_mask = (1 << bits_per_block) - 1;
+        let mut bits_per_block = codebook.bits_per_block;
 
         let mut base = 0;
 
         loop {
-            match codebook.table[base + (bits & bit_mask) as usize] {
-                vlc::Entry::Jump { index } => {
+            match codebook.table[base + (bits & ((1 << bits_per_block) - 1)) as usize] {
+                vlc::Entry::Jump { index, width } => {
                     bits >>= bits_per_block;
                     base = index.into() as usize;
+                    bits_per_block = u32::from(width);
                 }
                 vlc::Entry::Value { value, code_len } => {
                     let code_len = u32::from(code_len.get());
