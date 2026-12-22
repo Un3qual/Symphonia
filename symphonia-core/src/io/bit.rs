@@ -880,6 +880,19 @@ impl private::FetchBitsLtr for BitReaderLtr<'_> {
     fn fetch_bits_partial(&mut self) -> io::Result<()> {
         let num_bytes = (u64::BITS - self.n_bits_left) as usize >> 3;
 
+        // Read a full word when possible. Mask off bytes that don't fit so the
+        // next refill always starts with zeros below the remaining valid bits.
+        if let Some((word, _)) = self.buf.split_first_chunk::<8>() {
+            if num_bytes == 0 {
+                return Ok(());
+            }
+            let mask = u64::MAX << (8 * (8 - num_bytes));
+            self.bits |= (u64::from_be_bytes(*word) & mask) >> self.n_bits_left;
+            self.n_bits_left += num_bytes as u32 * 8;
+            self.buf = &self.buf[num_bytes..];
+            return Ok(());
+        }
+
         let mut num_bytes_read = 0;
 
         for &byte in self.buf.iter().take(num_bytes) {
