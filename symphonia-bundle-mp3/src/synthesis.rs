@@ -308,21 +308,16 @@ pub fn synthesis(state: &mut SynthesisState, n_frames: usize, in_samples: &[f32]
         // improved.
         let mut o_vec = [0f32; 32];
 
-        for j in 0..8 {
-            let v_start = state.v_front + (j << 1);
-
-            let v0 = &state.v_vec[(v_start + 0) & 0xf][0..32];
-            let v1 = &state.v_vec[(v_start + 1) & 0xf][32..64];
-
-            let k = j << 6;
-
+        // Each successive slot uses the opposite half of its row. Accumulate one
+        // slot at a time in playback order, vectorizing across independent samples.
+        for j in 0..16 {
+            let start = (j & 1) * 32;
+            let row = &state.v_vec[(state.v_front + j) & 15][start..start + 32];
             for i in 0..32 {
-                o_vec[i] += v0[i] * SYNTHESIS_D[k + i + 0];
-                o_vec[i] += v1[i] * SYNTHESIS_D[k + i + 32];
+                o_vec[i] += row[i] * SYNTHESIS_D[32 * j + i];
             }
         }
 
-        // Copy the PCM samples from o_vec to the output buffer.
         let offset = b << 5;
         out[offset..offset + 32].copy_from_slice(&o_vec);
 
