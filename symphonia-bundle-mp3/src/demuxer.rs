@@ -290,7 +290,17 @@ impl FormatReader for MpaReader<'_> {
         // In accurate seek mode, the underlying media source stream will not be seeked unless the
         // required timestamp is in the past, in which case the stream is seeked back to the start.
         match mode {
-            SeekMode::Coarse if is_seekable => self.preseek_coarse(required_ts, min_ts, max_ts)?,
+            SeekMode::Coarse if is_seekable => {
+                // An estimated end is still useful for positioning within that estimate.
+                let end = max_ts.or_else(|| {
+                    self.tracks[0].duration.and_then(|d| d.timestamp_from(Timestamp::ZERO))
+                });
+                if end.is_some_and(|ts| required_ts > ts) {
+                    self.preseek_accurate(required_ts, min_ts)?;
+                } else {
+                    self.preseek_coarse(required_ts, min_ts, end)?;
+                }
+            }
             SeekMode::Accurate => self.preseek_accurate(required_ts, min_ts)?,
             _ => (),
         };
@@ -466,7 +476,11 @@ impl<'s> MpaReader<'s> {
                 info!("estimating duration from bitrate, may be inaccurate for vbr files");
 
                 if let Some(n_mpeg_frames) = estimate_num_mpeg_frames(&mut mss) {
-                    track.with_num_frames(n_mpeg_frames * u64::from(header.num_frames()));
+                    // Only tagged counts can bound seeks and gapless trimming. A VBR
+                    // stream may contain many more frames than this estimate.
+                    track.with_duration(Duration::from(
+                        n_mpeg_frames * u64::from(header.num_frames()),
+                    ));
                 }
             }
         }
