@@ -99,6 +99,8 @@ pub enum Emphasis {
 pub struct FrameHeader {
     pub version: MpegVersion,
     pub layer: MpegLayer,
+    // Only the Layer II decoder needs the per-channel bitrate.
+    #[cfg_attr(not(feature = "mp2"), allow(dead_code))]
     pub bitrate: u32,
     pub sample_rate: u32,
     pub sample_rate_idx: usize,
