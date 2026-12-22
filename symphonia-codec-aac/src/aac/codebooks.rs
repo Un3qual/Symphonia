@@ -616,8 +616,37 @@ fn signed_pair<const MOD: usize>(cw: usize) -> (f32, f32) {
     (x, y)
 }
 
-fn unsigned_pair<const MOD: usize>(cw: usize) -> (f32, f32) {
-    (iquant(cw / MOD), iquant(cw % MOD))
+// For books 7–10 a sign follows each non-zero magnitude. Include the sign
+// suffix in the codeword so the decoder can use the signed-pair loop for all
+// six non-escape books. Book 11 still consumes its escape payload separately.
+fn signed_suffix_pairs<const MOD: usize>(table: &VlcTable) -> PairsCodebook {
+    let mut values = Vec::with_capacity((2 * MOD - 1).pow(2));
+    let entries = table
+        .codes
+        .iter()
+        .zip(table.lens)
+        .enumerate()
+        .flat_map(|(i, (&code, &len))| {
+            let x = i / MOD;
+            let y = i % MOD;
+            let n = u8::from(x != 0) + u8::from(y != 0);
+            let pair = (iquant(x), iquant(y));
+            (0..1u32 << n).map(move |signs| {
+                let a = if signs >> u32::from(y != 0) != 0 { -pair.0 } else { pair.0 };
+                let b = if y != 0 && signs & 1 != 0 { -pair.1 } else { pair.1 };
+                ((code << n) | signs, len + n, (a, b))
+            })
+        })
+        .map(|(code, len, pair)| {
+            let index = values.len() as u16;
+            values.push(pair);
+            (code, len, index)
+        });
+    let codebook = CodebookBuilder::new(BitOrder::Verbatim)
+        .bits_per_read(8)
+        .make_from_iter(entries)
+        .expect("valid static signed pair codebook");
+    PairsCodebook::new(codebook, values.into_boxed_slice())
 }
 
 fn escape_pair<const MOD: usize>(cw: usize) -> (u16, u16) {
@@ -637,10 +666,10 @@ lazy_static! {
     pub static ref PAIRS: [PairsCodebook; 6] = [
         make_value_codebook(&SPECTRUM_TABLES[4], signed_pair::<9>),
         make_value_codebook(&SPECTRUM_TABLES[5], signed_pair::<9>),
-        make_value_codebook(&SPECTRUM_TABLES[6], unsigned_pair::<8>),
-        make_value_codebook(&SPECTRUM_TABLES[7], unsigned_pair::<8>),
-        make_value_codebook(&SPECTRUM_TABLES[8], unsigned_pair::<13>),
-        make_value_codebook(&SPECTRUM_TABLES[9], unsigned_pair::<13>),
+        signed_suffix_pairs::<8>(&SPECTRUM_TABLES[6]),
+        signed_suffix_pairs::<8>(&SPECTRUM_TABLES[7]),
+        signed_suffix_pairs::<13>(&SPECTRUM_TABLES[8]),
+        signed_suffix_pairs::<13>(&SPECTRUM_TABLES[9]),
     ];
 }
 
@@ -667,3 +696,7 @@ lazy_static! {
         builder.make(&SCF_CODEBOOK_CODES, &SCF_CODEBOOK_LENS, &values).expect("valid static codebook data")
     };
 }
+
+#[cfg(test)]
+#[path = "../../tests/unit/signed_codes.rs"]
+mod signed_codes;

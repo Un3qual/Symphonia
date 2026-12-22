@@ -392,12 +392,12 @@ impl Ics {
                         2 => decode_quads_signed(bs, &codebooks::QUADS[1], scale, dst)?,
                         3 => decode_quads_unsigned(bs, &codebooks::QUADS[2], scale, dst)?,
                         4 => decode_quads_unsigned(bs, &codebooks::QUADS[3], scale, dst)?,
-                        5 => decode_pairs_signed(bs, &codebooks::PAIRS[0], scale, dst)?,
-                        6 => decode_pairs_signed(bs, &codebooks::PAIRS[1], scale, dst)?,
-                        7 => decode_pairs_unsigned(bs, &codebooks::PAIRS[2], scale, dst)?,
-                        8 => decode_pairs_unsigned(bs, &codebooks::PAIRS[3], scale, dst)?,
-                        9 => decode_pairs_unsigned(bs, &codebooks::PAIRS[4], scale, dst)?,
-                        10 => decode_pairs_unsigned(bs, &codebooks::PAIRS[5], scale, dst)?,
+                        5..=10 => decode_pairs_signed(
+                            bs,
+                            &codebooks::PAIRS[usize::from(cb_idx - 5)],
+                            scale,
+                            dst,
+                        )?,
                         11 => decode_pairs_unsigned_escape(bs, &codebooks::ESC, scale, dst)?,
                         _ => unreachable!(),
                     }
@@ -552,25 +552,6 @@ fn decode_pairs_signed<B: ReadBitsLtr>(
         out[0] = x * scale;
         out[1] = y * scale;
     }
-    Ok(())
-}
-
-fn decode_pairs_unsigned<B: ReadBitsLtr>(
-    bs: &mut B,
-    cb: &codebooks::PairsCodebook,
-    scale: f32,
-    dst: &mut [f32],
-) -> Result<()> {
-    for out in dst.chunks_exact_mut(2) {
-        let (x, y) = cb.read_dequant(bs)?;
-
-        let sign_x = if x != 0.0 { decode_sign(bs.read_bit()?) } else { 1.0 };
-        let sign_y = if y != 0.0 { decode_sign(bs.read_bit()?) } else { 1.0 };
-
-        out[0] = sign_x * x * scale;
-        out[1] = sign_y * y * scale;
-    }
-
     Ok(())
 }
 
