@@ -571,7 +571,7 @@ fn pairs(table: &MpegTable, has_linbits: bool) -> Codebook<Entry16x16> {
         })
     });
     CodebookBuilder::new(BitOrder::Verbatim)
-        .bits_per_read(8)
+        .bits_per_read(10)
         .make_from_iter(entries)
         .expect("valid static pair codebook")
 }
@@ -595,7 +595,7 @@ fn quads(codes: &[u32; 16], lens: &[u8; 16]) -> Codebook<Entry16x16> {
         })
     });
     CodebookBuilder::new(BitOrder::Verbatim)
-        .bits_per_read(8)
+        .bits_per_read(10)
         .make_from_iter(entries)
         .expect("valid static quad codebook")
 }

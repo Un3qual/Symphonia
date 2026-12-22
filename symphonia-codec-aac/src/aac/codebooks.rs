@@ -569,8 +569,8 @@ fn make_raw_codebook(table: &VlcTable) -> Codebook<Entry16x16> {
     // Generate the codebook.
     let mut builder = CodebookBuilder::new(BitOrder::Verbatim);
 
-    // Read in 8-bit blocks.
-    builder.bits_per_read(8);
+    // Resolve common spectral symbols in one lookup.
+    builder.bits_per_read(10);
 
     builder.make(table.codes, table.lens, &indicies).expect("valid static codebook data")
 }
@@ -643,7 +643,7 @@ fn signed_suffix_pairs<const MOD: usize>(table: &VlcTable) -> PairsCodebook {
             (code, len, index)
         });
     let codebook = CodebookBuilder::new(BitOrder::Verbatim)
-        .bits_per_read(8)
+        .bits_per_read(10)
         .make_from_iter(entries)
         .expect("valid static signed pair codebook");
     PairsCodebook::new(codebook, values.into_boxed_slice())
