@@ -498,12 +498,6 @@ struct MpegTable {
     lens: &'static [u8],
     wrap: u16,
 }
-struct MpegQuadsTable {
-    codes: &'static [u32],
-    lens: &'static [u8],
-    wrap: u16,
-}
-
 static MPEG_TABLES: [MpegTable; 18] = [
     // Table 0
     MpegTable { codes: &MPEG_CODES_0, lens: &MPEG_BITS_0, wrap: 0x0 },
@@ -543,70 +537,78 @@ static MPEG_TABLES: [MpegTable; 18] = [
     MpegTable { codes: &MPEG_CODES_24, lens: &MPEG_BITS_24, wrap: 0x10 },
 ];
 
-const MPEG_QUADS_TABLES: [MpegQuadsTable; 2] = [
-    // Table A
-    MpegQuadsTable { codes: &MPEG_QUADS_CODES_A, lens: &MPEG_QUADS_BITS_A, wrap: 0x10 },
-    // Table B
-    MpegQuadsTable { codes: &MPEG_QUADS_CODES_B, lens: &MPEG_QUADS_BITS_B, wrap: 0x10 },
-];
-
 pub const CODEBOOK_LINBITS: [u32; 32] = [
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 3, 4, 6, 8, 10, 13, 4, 5, 6, 7, 8, 9, 11,
     13,
 ];
 
-fn mpeg_gen_value(i: u16, wrap: u16) -> u16 {
-    ((i / wrap) << 4) | (i % wrap)
+// The low byte holds the two unsigned magnitudes. Ordinary pairs carry their signs
+// in the next two bits. Escaped pairs retain the original linbits/sign sequence.
+pub(super) const NEG_X: u16 = 1 << 8;
+pub(super) const NEG_Y: u16 = 1 << 9;
+pub(super) const ESCAPE: u16 = 1 << 10;
+
+fn pairs(table: &MpegTable, has_linbits: bool) -> Codebook<Entry16x16> {
+    let entries = table.codes.iter().zip(table.lens).enumerate().flat_map(|(i, (&code, &len))| {
+        let x = i as u16 / table.wrap;
+        let y = i as u16 % table.wrap;
+        let escape = has_linbits && (x == 15 || y == 15);
+        let n = if escape { 0 } else { u8::from(x != 0) + u8::from(y != 0) };
+        (0..1u16 << n).map(move |signs| {
+            let mut value = (x << 4) | y;
+            if escape {
+                value |= ESCAPE;
+            }
+            else {
+                if signs >> u16::from(y != 0) != 0 {
+                    value |= NEG_X;
+                }
+                if y != 0 && signs & 1 != 0 {
+                    value |= NEG_Y;
+                }
+            }
+            ((code << n) | u32::from(signs), len + n, value)
+        })
+    });
+    CodebookBuilder::new(BitOrder::Verbatim)
+        .bits_per_read(8)
+        .make_from_iter(entries)
+        .expect("valid static pair codebook")
+}
+
+fn quads(codes: &[u32; 16], lens: &[u8; 16]) -> Codebook<Entry16x16> {
+    // A quad has only 81 signed outcomes. Store each coefficient in a signed
+    // nibble so all four signs are decoded with the original codeword.
+    let entries = codes.iter().zip(lens).enumerate().flat_map(|(mask, (&code, &len))| {
+        let n = mask.count_ones() as u8;
+        (0..1u32 << n).map(move |suffix| {
+            let mut signs = suffix;
+            let mut value = 0;
+            for bit in 0..4 {
+                if mask & (1 << bit) != 0 {
+                    let sample = if signs & 1 == 0 { 1 } else { 0xf };
+                    value |= sample << (4 * bit);
+                    signs >>= 1;
+                }
+            }
+            ((code << n) | suffix, len + n, value)
+        })
+    });
+    CodebookBuilder::new(BitOrder::Verbatim)
+        .bits_per_read(8)
+        .make_from_iter(entries)
+        .expect("valid static quad codebook")
 }
 
 lazy_static! {
-    pub static ref CODEBOOK_TABLES: [Codebook<Entry16x16>; 18] = {
-        let mut codebooks: [Codebook<Entry16x16>; 18] = Default::default();
-
-        for (codebook, table) in codebooks.iter_mut().zip(&MPEG_TABLES) {
-            assert!(table.codes.len() == table.lens.len());
-
-            let len = table.codes.len() as u16;
-
-            // Generate values for the codebook.
-            let values: Vec<u16> = (0..len).map(|i| mpeg_gen_value(i, table.wrap))
-                                           .collect();
-
-            // Generate the codebook.
-            let mut builder = CodebookBuilder::new(BitOrder::Verbatim);
-
-            // Decode a maximum of 8 bits per read.
-            builder.bits_per_read(8);
-
-            *codebook = builder.make(table.codes, table.lens, &values).expect("valid static codebook data");
-        }
-
-        codebooks
-    };
+    pub static ref CODEBOOK_TABLES: [Codebook<Entry16x16>; 18] =
+        std::array::from_fn(|i| pairs(&MPEG_TABLES[i], i >= 16));
+    pub static ref QUADS_CODEBOOK_TABLE: [Codebook<Entry16x16>; 2] = [
+        quads(&MPEG_QUADS_CODES_A, &MPEG_QUADS_BITS_A),
+        quads(&MPEG_QUADS_CODES_B, &MPEG_QUADS_BITS_B),
+    ];
 }
 
-lazy_static! {
-    pub static ref QUADS_CODEBOOK_TABLE: [Codebook<Entry16x16>; 2] = {
-        let mut codebooks: [Codebook<Entry16x16>; 2] = Default::default();
-
-        for (codebook, table) in codebooks.iter_mut().zip(&MPEG_QUADS_TABLES) {
-            assert!(table.codes.len() == table.lens.len());
-
-            let len = table.codes.len() as u16;
-
-            // Generate values for the codebook.
-            let values: Vec<u16> = (0..len).map(|i| mpeg_gen_value(i, table.wrap))
-                                           .collect();
-
-            // Generate the codebook.
-            let mut builder = CodebookBuilder::new(BitOrder::Verbatim);
-
-            // Decode a maximum of 8 bits per read.
-            builder.bits_per_read(8);
-
-            *codebook = builder.make(table.codes, table.lens, &values).expect("valid static codebook data");
-        }
-
-        codebooks
-    };
-}
+#[cfg(test)]
+#[path = "../../tests/unit/signed_codes.rs"]
+mod signed_codes;

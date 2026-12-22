@@ -109,46 +109,28 @@ pub(super) fn read_huffman_samples<B: ReadBitsLtr>(
             let (value, code_len) = bs.read_codebook(codebook)?;
             bits_read += code_len;
 
-            // In the big_values partition, each Huffman code decodes to two sample, x and y. Each
-            // sample being 4-bits long.
-            let mut x = (value >> 4) as usize;
-            let mut y = (value & 0xf) as usize;
-
-            // If the first sample, x, is not 0, further process it.
-            if x > 0 {
-                // If x is saturated (it is at the maximum possible value), and the table specifies
-                // linbits, then read linbits more bits and add it to the sample.
-                if x == 15 && linbits > 0 {
-                    x += bs.read_bits_leq32(linbits)? as usize;
-                    bits_read += linbits;
-                }
-
-                // The next bit is the sign bit. If the sign bit is 1, then the sample should be
-                // negative. The value of the sample is raised to the (4/3) power.
-                buf[i] = (1.0 - 2.0 * bs.read_bit()? as f32) * pow43[x];
-                bits_read += 1;
+            let x = usize::from((value >> 4) & 15);
+            let y = usize::from(value & 15);
+            if value & codebooks::ESCAPE == 0 {
+                buf[i] = if value & codebooks::NEG_X == 0 { pow43[x] } else { -pow43[x] };
+                buf[i + 1] = if value & codebooks::NEG_Y == 0 { pow43[y] } else { -pow43[y] };
             }
             else {
-                buf[i] = 0.0;
-            }
-
-            i += 1;
-
-            // Likewise, repeat the previous two steps for the second sample, y.
-            if y > 0 {
-                if y == 15 && linbits > 0 {
-                    y += bs.read_bits_leq32(linbits)? as usize;
-                    bits_read += linbits;
+                // Extension bits, if present, precede each individual sign.
+                for (dst, mut magnitude) in buf[i..i + 2].iter_mut().zip([x, y]) {
+                    if magnitude == 0 {
+                        *dst = 0.0;
+                        continue;
+                    }
+                    if magnitude == 15 {
+                        magnitude += bs.read_bits_leq32(linbits)? as usize;
+                        bits_read += linbits;
+                    }
+                    *dst = (1.0 - 2.0 * bs.read_bit()? as f32) * pow43[magnitude];
+                    bits_read += 1;
                 }
-
-                buf[i] = (1.0 - 2.0 * bs.read_bit()? as f32) * pow43[y];
-                bits_read += 1;
             }
-            else {
-                buf[i] = 0.0;
-            }
-
-            i += 1;
+            i += 2;
         }
     }
 
@@ -156,57 +138,12 @@ pub(super) fn read_huffman_samples<B: ReadBitsLtr>(
 
     // Read the count1 partition.
     while i <= 572 && bits_read < part3_bits {
-        // In the count1 partition, each Huffman code decodes to 4 samples: v, w, x, and y.
-        // Each sample is 1-bit long (1 or 0).
-        //
-        // For each 1-bit sample, if it is 0, then the dequantized sample value is 0 as well. If
-        // the 1-bit sample is 1, then a sign bit is read. The dequantized sample is then either
-        // +/-1.0 depending on the sign bit.
-
-        // Decode the next Huffman code.
         let (value, code_len) = bs.read_codebook(count1_codebook)?;
         bits_read += code_len;
-
-        // The first 4 bits indicate if a sample if 0 or 1. Count the number of samples with a
-        // non-zero value.
-        let num_ones = (value & 0xf).count_ones();
-
-        // Read the sign bits for each non-zero sample in a single read.
-        let mut signs = bs.read_bits_leq32(num_ones)?;
-        bits_read += num_ones;
-
-        // Unpack the samples.
-        if value & 0x1 != 0 {
-            buf[i + 3] = 1.0 - 2.0 * (signs & 1) as f32;
-            signs >>= 1;
+        for j in 0..4 {
+            // Sign-extend the next four-bit coefficient.
+            buf[i + j] = f32::from(((value << (4 * j)) as i16) >> 12);
         }
-        else {
-            buf[i + 3] = 0.0;
-        }
-
-        if value & 0x2 != 0 {
-            buf[i + 2] = 1.0 - 2.0 * (signs & 1) as f32;
-            signs >>= 1;
-        }
-        else {
-            buf[i + 2] = 0.0;
-        }
-
-        if value & 0x4 != 0 {
-            buf[i + 1] = 1.0 - 2.0 * (signs & 1) as f32;
-            signs >>= 1;
-        }
-        else {
-            buf[i + 1] = 0.0;
-        }
-
-        if value & 0x8 != 0 {
-            buf[i + 0] = 1.0 - 2.0 * (signs & 1) as f32;
-        }
-        else {
-            buf[i + 0] = 0.0;
-        }
-
         i += 4;
     }
 
