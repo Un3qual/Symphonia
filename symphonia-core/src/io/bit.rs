@@ -381,19 +381,34 @@ pub mod vlc {
             assert!(codes.len() == code_lens.len());
             assert!(codes.len() == values.len());
 
+            let entries = codes
+                .iter()
+                .zip(code_lens)
+                .zip(values)
+                .map(|((&code, &len), &value)| (code, len, value));
+            self.make_from_iter(entries)
+        }
+
+        /// Build a codebook from (code, bit length, value) triples. Generated suffixes can
+        /// be streamed into the tree without allocating three expanded input tables.
+        pub fn make_from_iter<E: CodebookEntry>(
+            &mut self,
+            entries: impl Iterator<Item = (u32, u8, E::ValueType)>,
+        ) -> io::Result<Codebook<E>> {
+            let mut entries = entries.peekable();
             let mut blocks = Vec::<CodebookBlock<E>>::new();
 
             let mut max_code_len = 0;
 
             // Only attempt to generate something if there are code words.
-            if !codes.is_empty() {
+            if entries.peek().is_some() {
                 let prefix_mask = !(!0 << self.bits_per_block);
 
                 // Push a root block.
                 blocks.push(CodebookBlock::new(self.bits_per_block));
 
                 // Populate the tree
-                for ((&code, &code_len), &value) in codes.iter().zip(code_lens).zip(values) {
+                for (code, code_len, value) in entries {
                     let mut parent_block_id = 0;
 
                     // A zero length code if not allowed.
